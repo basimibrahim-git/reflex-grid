@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Reflex Grid</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07080f; overflow: hidden; display: grid; place-items: center; }
+  canvas { display: block; touch-action: none; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+// Reflex Grid: hit green tiles before they fade, never touch a red one.
+const W = 480, H = 640;
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+cv.width = W; cv.height = H;
+function fit() { const s = Math.min((innerWidth || W) / W, (innerHeight || H) / H); cv.style.width = W * s + "px"; cv.style.height = H * s + "px"; }
+addEventListener("resize", fit); fit();
+const pos = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * W / (r.width || W), y: (e.clientY - r.top) * H / (r.height || H) }; };
+let ac;
+function beep(f, d = 0.1, type = "sine", v = 0.06) {
+  try {
+    ac = ac || new AudioContext();
+    const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+    o.type = type; o.frequency.value = f; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d);
+    o.connect(g).connect(ac.destination); o.start(t); o.stop(t + d);
+  } catch (e) {}
+}
+const load = k => { try { return +localStorage.getItem(k) || 0; } catch (e) { return 0; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+function txt(s, x, y, size, color = "#fff", align = "center") {
+  ctx.font = `bold ${size}px system-ui, sans-serif`; ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(s, x, y);
+}
+
+const N = 4, SIZE = 100, GAP = 10, GX = (W - N * SIZE - (N - 1) * GAP) / 2, GY = 150;
+// Number keys rows match the on-screen grid: 1234 / QWER / ASDF / ZXCV.
+const KEYMAP = ["Digit1", "Digit2", "Digit3", "Digit4", "KeyQ", "KeyW", "KeyE", "KeyR", "KeyA", "KeyS", "KeyD", "KeyF", "KeyZ", "KeyX", "KeyC", "KeyV"];
+const G = { state: "menu", best: load("reflexGridBest"), t: 0, deadT: 0, tiles: [], score: 0, lives: 3, spawn: 0, flash: 0, combo: 0 };
+
+function start() {
+  G.state = "play"; G.score = 0; G.lives = 3; G.spawn = 0.5; G.combo = 0;
+  G.tiles = Array.from({ length: N * N }, () => ({ type: 0, t: 0, max: 1, pop: 0 }));
+}
+function lose() {
+  G.lives--; G.flash = 1; G.combo = 0; beep(140, 0.25, "sawtooth");
+  if (G.lives <= 0) { G.state = "dead"; G.deadT = 0; if (G.score > G.best) { G.best = G.score; save("reflexGridBest", G.best); } }
+}
+function hit(i) {
+  if (G.state !== "play") { if (G.state === "dead" && G.deadT < 0.5) return; start(); return; }
+  const tile = G.tiles[i];
+  if (!tile || tile.type === 0) return;
+  if (tile.type === 1) {
+    G.combo++; G.score += 1 + Math.floor(G.combo / 10); tile.pop = 0.25;
+    beep(500 + Math.min(G.combo, 20) * 25, 0.08, "triangle");
+  } else lose();
+  tile.type = 0;
+}
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const p = pos(e), cx = Math.floor((p.x - GX) / (SIZE + GAP)), cy = Math.floor((p.y - GY) / (SIZE + GAP));
+  const inside = cx >= 0 && cx < N && cy >= 0 && cy < N && (p.x - GX) % (SIZE + GAP) <= SIZE && (p.y - GY) % (SIZE + GAP) <= SIZE;
+  hit(inside ? cy * N + cx : -1);
+});
+addEventListener("keydown", e => {
+  const i = KEYMAP.indexOf(e.code);
+  if (i >= 0 && !e.repeat) hit(i);
+  else if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); if (G.state !== "play") hit(-1); }
+});
+
+function update(dt) {
+  G.t += dt; G.flash = Math.max(0, G.flash - dt * 3);
+  if (G.state === "dead") G.deadT += dt;
+  if (G.state !== "play") return;
+  const level = Math.min(1, G.score / 90);
+  for (const tile of G.tiles) {
+    tile.pop = Math.max(0, tile.pop - dt);
+    if (tile.type === 0) continue;
+    tile.t -= dt;
+    if (tile.t <= 0) { if (tile.type === 1) lose(); tile.type = 0; }
+  }
+  G.spawn -= dt;
+  if (G.spawn <= 0 && G.state === "play") {
+    const empty = G.tiles.filter(t => t.type === 0);
+    if (empty.length) {
+      const tile = empty[Math.floor(Math.random() * empty.length)];
+      tile.type = Math.random() < 0.22 + level * 0.1 ? 2 : 1;
+      tile.max = tile.t = 1.5 - level * 0.75;
+    }
+    G.spawn = 0.75 - level * 0.45;
+  }
+}
+
+function draw() {
+  ctx.fillStyle = "#0b0d1c"; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < N * N; i++) {
+    const x = GX + (i % N) * (SIZE + GAP), y = GY + Math.floor(i / N) * (SIZE + GAP), tile = G.tiles[i];
+    ctx.fillStyle = "#161a36"; ctx.fillRect(x, y, SIZE, SIZE);
+    if (!tile) continue;
+    if (tile.type) {
+      const color = tile.type === 1 ? "#4dff9a" : "#ff4d6d", k = tile.t / tile.max;
+      ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 20; ctx.globalAlpha = 0.35 + 0.65 * k;
+      ctx.fillRect(x, y, SIZE, SIZE); ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+      ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(x, y + SIZE - 8, SIZE * (1 - k), 8); // time-left bar
+    }
+    if (tile.pop > 0) { ctx.strokeStyle = `rgba(255,255,255,${tile.pop * 4})`; ctx.lineWidth = 4; const g = (0.25 - tile.pop) * 60; ctx.strokeRect(x - g, y - g, SIZE + g * 2, SIZE + g * 2); }
+  }
+  if (G.state === "menu") {
+    ctx.fillStyle = "rgba(7,8,15,0.8)"; ctx.fillRect(0, 0, W, H);
+    txt("REFLEX GRID", W / 2, 220, 52);
+    txt("Hit green tiles before they fade.", W / 2, 280, 18, "#b9c0e0");
+    txt("Never hit red. 3 mistakes and it is over.", W / 2, 308, 18, "#b9c0e0");
+    txt("Mouse, touch, or keys 1234 / QWER / ASDF / ZXCV.", W / 2, 336, 16, "#b9c0e0");
+    txt("CLICK OR PRESS SPACE", W / 2, 410, 22, "#7fe0ff");
+    if (G.best) txt("Best " + G.best, W / 2, 446, 16, "#b9c0e0");
+    return;
+  }
+  txt(String(G.score), 24, 70, 48, "#fff", "left"); txt("BEST " + G.best, 26, 96, 14, "#b9c0e0", "left");
+  txt("♥".repeat(Math.max(0, G.lives)), W - 24, 66, 30, "#ff4d6d", "right");
+  if (G.combo >= 10) txt("COMBO " + G.combo, W / 2, 124, 18, "#ffd23a");
+  if (G.flash > 0) { ctx.fillStyle = `rgba(255,77,109,${G.flash * 0.3})`; ctx.fillRect(0, 0, W, H); }
+  if (G.state === "dead") {
+    ctx.fillStyle = "rgba(7,8,15,0.8)"; ctx.fillRect(0, 0, W, H);
+    txt("GAME OVER", W / 2, 270, 46); txt("Score " + G.score, W / 2, 320, 28, "#ffd23a");
+    txt(G.score >= G.best && G.score > 0 ? "New best!" : "Best " + G.best, W / 2, 352, 16, "#b9c0e0");
+    if (G.deadT > 0.5) txt("TAP TO RETRY", W / 2, 410, 20, "#7fe0ff");
+  }
+}
+
+let last = performance.now();
+function frame(now) { const dt = Math.min(0.033, (now - last) / 1000); last = now; update(dt); draw(); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
